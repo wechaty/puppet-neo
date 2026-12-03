@@ -1,8 +1,9 @@
 import { setTimeout as delay } from 'node:timers/promises'
-import { Puppet, types, type payloads, type PuppetOptions } from 'wechaty-puppet'
+import { types, type payloads, type PuppetOptions } from 'wechaty-puppet'
 import jsQR from 'jsqr'
 import { PNG } from 'pngjs'
 import { openNativeSession, SESSION_ENDED, type SelfProfile, type Session } from './native.js'
+import { PuppetUnsupported } from './unsupported.js'
 
 const CACHE_LIMIT = 2048
 
@@ -23,12 +24,13 @@ function decodeQr(encoded: string) {
   }
   const png = PNG.sync.read(bytes)
   const pixels = new Uint8ClampedArray(png.data.buffer, png.data.byteOffset, png.data.byteLength)
-  const qr = jsQR(pixels, png.width, png.height)
+  // jsqr is CommonJS with exports.default; under NodeNext only `.default` is typed as callable.
+  const qr = jsQR.default(pixels, png.width, png.height)
   if (!qr?.data) throw new Error('Could not decode the Neo login QR')
   return qr.data
 }
 
-export class PuppetNeo extends Puppet {
+export class PuppetNeo extends PuppetUnsupported {
   static override readonly VERSION = '0.1.1'
 
   private run?: Promise<void>
@@ -65,7 +67,7 @@ export class PuppetNeo extends Puppet {
         await super.logout('WeChat ended the session')
         return
       }
-      this.emit('error', { data: error instanceof Error ? error.message : 'Neo session failed' })
+      this.emit('error', error instanceof Error ? error : new Error('Neo session failed'))
       await super.logout('Neo session failed')
     }).finally(() => {
       this.online = false
@@ -100,9 +102,9 @@ export class PuppetNeo extends Puppet {
     if (session && online) {
       try {
         const { accepted } = await session.logout()
-        if (!accepted) this.emit('error', { data: 'WeChat did not accept the logout' })
+        if (!accepted) this.emit('error', new Error('WeChat did not accept the logout'))
       } catch (error) {
-        this.emit('error', { data: error instanceof Error ? error.message : 'Neo could not log out' })
+        this.emit('error', error instanceof Error ? error : new Error('Neo could not log out'))
       }
     }
     await super.logout(reason)

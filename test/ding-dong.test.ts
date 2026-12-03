@@ -213,8 +213,8 @@ test('WeChat ending the session emits logout without an error', async () => {
   await puppet.start()
   try {
     assert.deepEqual(await loggedOut, { contactId: username, data: 'WeChat ended the session' })
-    // The base Puppet clears the user one turn after emitting, for logout listeners.
-    await nextTurn()
+    // The base Puppet clears the user on the next timer tick after emitting, for logout listeners.
+    await delay(0)
     assert.equal(puppet.isLoggedIn, false)
     assert.deepEqual(events.errors, [])
     await assert.rejects(puppet.messageSendText(sender, 'dong'), /offline/)
@@ -235,7 +235,7 @@ test('an unexpected session failure emits error, then logout', async () => {
   try {
     assert.deepEqual(await loggedOut, { contactId: username, data: 'Neo session failed' })
     assert.deepEqual(events.errors, ['Neo could not check session heartbeat'])
-    await nextTurn()
+    await delay(0)
     assert.equal(puppet.isLoggedIn, false)
   } finally {
     await puppet.stop()
