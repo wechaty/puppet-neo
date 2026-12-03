@@ -31,7 +31,7 @@ function decodeQr(encoded: string) {
 }
 
 export class PuppetNeo extends PuppetUnsupported {
-  static override readonly VERSION = '0.1.1'
+  static override readonly VERSION = '0.1.2'
 
   private run?: Promise<void>
   private abort?: AbortController
