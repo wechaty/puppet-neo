@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { types, type payloads, type PuppetOptions } from 'wechaty-puppet'
 import jsQR from 'jsqr'
 import { PNG } from 'pngjs'
-import { openNativeSession, SESSION_ENDED, type SelfProfile, type Session } from './native.js'
+import { openSession, SESSION_ENDED, type SelfProfile, type Session } from './session.js'
 import { PuppetUnsupported } from './unsupported.js'
 
 const CACHE_LIMIT = 2048
@@ -48,7 +48,7 @@ export class PuppetNeo extends PuppetUnsupported {
   }
 
   protected createSession(): Session {
-    return openNativeSession()
+    return openSession()
   }
 
   protected scanCode(png: string): string {
