@@ -1,6 +1,6 @@
 {
   "name": "wechaty-puppet-neo",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "A standalone WeChat protocol Puppet for Wechaty",
   "type": "module",
   "main": "./dist/index.js",
