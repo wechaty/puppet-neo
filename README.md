@@ -29,11 +29,12 @@ Run `npm test` for type checking and the offline tests, and `npm run test:packag
 
 ### Releasing
 
-CI publishes to npm when a `v<version>` tag on `main` is pushed and every platform build and package test passes. The tag must match the `package.json` version. An odd minor version, such as 0.1.x, publishes on the `next` dist-tag; an even minor version publishes on `latest`, following the [Wechaty versioning conventions](https://github.com/wechaty/wechaty/issues/905). The tarball carries npm provenance from this workflow, which publishes through npm trusted publishing (OIDC) with no npm token.
+To release, merge a pull request that changes the version in `package.json`. When that commit lands on `main` and its build and package tests pass, CI publishes the version to npm, then creates the `v<version>` tag and a GitHub release with notes from the merged pull requests. A commit whose version is already on npm publishes nothing. An odd minor version, such as 0.1.x, publishes on the `next` dist-tag; an even minor version publishes on `latest`, following the [Wechaty versioning conventions](https://github.com/wechaty/wechaty/issues/905). The tarball carries npm provenance from this workflow, which publishes through npm trusted publishing (OIDC) with no npm token.
+
+To point a dist-tag at a published version, run the workflow by hand:
 
 ```sh
-git tag v0.1.3
-git push origin v0.1.3
+gh workflow run ci.yml -f version=0.1.3 -f tag=latest
 ```
 
 ### Development container
