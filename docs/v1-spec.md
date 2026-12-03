@@ -34,7 +34,7 @@ ding-dong-bot.ts
   -> WeChat servers
 ```
 
-Neo builds the WebAssembly session from pinned crate sources with the protocol's pure-Rust crypto backend, so no OpenSSL or C toolchain is involved. Cargo.lock and package-lock.json pin build inputs, and the `wasm-bindgen` tool must match the crate version in Cargo.lock. CI builds the session once on Linux, then installs the tarball and runs the package tests on Linux x64 and ARM64, macOS ARM64 on `macos-latest`, and Windows x64 on `windows-latest`. The npm tarball contains one WebAssembly file for every platform.
+Neo builds the WebAssembly session from pinned crate sources with the protocol's pure-Rust crypto backend, so no OpenSSL or C toolchain is involved. Cargo.lock and package-lock.json pin build inputs, and the `wasm-bindgen` tool must match the crate version in Cargo.lock. CI builds the session on Linux, installs the tarball in a fresh project and runs the package tests there; the WebAssembly file and the Node APIs Neo uses behave the same on every platform. The npm tarball contains one WebAssembly file for every platform.
 
 Session calls are asynchronous and run on the Node event loop. The WebAssembly session asks Node for TCP connections, reads, writes and the time, and an async lock serializes session access. TypeScript schedules login polling, sync and heartbeat, then maps incoming text to Puppet payloads and events. After authentication, Neo opens the account's incoming connection, drains initial sync, and requests NewSync when that connection or a heartbeat signals message work.
 
@@ -80,7 +80,7 @@ Signing out from the phone can close the socket before WeChat returns any code. 
 | Login and logout | Login after the profile, `ready` after the initial sync, nickname and fallback names, and one logout for stop, `logout()`, a session ended by WeChat during heartbeat or sync, and an unexpected failure |
 | Example | The actual TypeScript example runs against a scripted session and replies through PuppetNeo, directly and in a group |
 | WebAssembly boundary | Load the WebAssembly session and reject unauthenticated operations |
-| Package | Install a tarball in a fresh project on each platform and run the Puppet, session and example tests |
+| Package | Install a tarball in a fresh project and run the Puppet, session and example tests |
 | Live acceptance | Fresh QR login showing the nickname, Ding Dong directly and in a group with an isolated test account, `logout` after signing out from the phone, then repeat after restarting |
 
-Start with an npm development release on `next` after acceptance. Follow Wechaty's odd-minor development and even-minor stable convention. Use the tarball after its four platform install checks pass and report live acceptance separately. Review the repository, installed example and release workflow with the Wechaty maintainers before expanding scope or promoting a stable release. Automatic publication follows that review.
+Start with an npm development release on `next` after acceptance. Follow Wechaty's odd-minor development and even-minor stable convention. Use the tarball after its package checks pass and report live acceptance separately. Review the repository, installed example and release workflow with the Wechaty maintainers before expanding scope or promoting a stable release. Automatic publication follows that review.

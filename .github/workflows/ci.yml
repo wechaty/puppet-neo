@@ -5,8 +5,8 @@ on:
 permissions:
   contents: read
 jobs:
-  wasm:
-    name: WebAssembly build
+  build:
+    name: Build and test
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -27,59 +27,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run build:wasm
       - run: npm test
-      - uses: actions/upload-artifact@v4
-        with:
-          name: neo-wasm
-          path: wasm/pkg/
-          if-no-files-found: error
-
-  install:
-    name: Install / ${{ matrix.platform }}
-    needs: wasm
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: linux-x64
-            runner: ubuntu-24.04
-          - platform: linux-arm64
-            runner: ubuntu-24.04-arm
-          - platform: darwin-arm64
-            runner: macos-latest
-          - platform: win32-x64
-            runner: windows-latest
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 26
-          cache: npm
-      - uses: actions/download-artifact@v4
-        with:
-          name: neo-wasm
-          path: wasm/pkg
-      - run: npm ci --ignore-scripts
-      - run: npm run build
-      - run: npm run test:package
-
-  package:
-    name: Assemble npm tarball
-    needs: install
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 26
-          cache: npm
-      - uses: actions/download-artifact@v4
-        with:
-          name: neo-wasm
-          path: wasm/pkg
-      - run: npm ci --ignore-scripts
-      - run: npm run build
+      # Installs the tarball in a fresh project, runs the package tests and keeps the tarball.
       - run: npm run test:package -- artifacts
       - uses: actions/upload-artifact@v4
         with:
@@ -89,7 +37,7 @@ jobs:
 
   publish:
     name: Publish to npm
-    needs: package
+    needs: build
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     environment: npm

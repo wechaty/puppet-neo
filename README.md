@@ -8,7 +8,7 @@ The 30-second live terminal demo shows QR login and the standalone TypeScript ex
 
 https://github.com/user-attachments/assets/e7e40c19-ad49-4061-be53-cef1e1c4c978
 
-Neo's protocol session is compiled to WebAssembly, so one package runs wherever Node.js 26 runs, with no native addon and nothing to compile on install. Node opens the TCP connections to WeChat's servers. CI installs the package and runs its tests on Linux x64 and ARM64, macOS on Apple Silicon, and Windows x64.
+Neo's protocol session is compiled to WebAssembly, so one package runs wherever Node.js 26 runs, with no native addon and nothing to compile on install. Node opens the TCP connections to WeChat's servers. CI builds it on Linux, installs the package in a fresh project and runs its tests there.
 
 To build from source, use Node.js 26, Rust 1.93.1 with the `wasm32-unknown-unknown` target, and the `wasm-bindgen` command-line tool at the version in `wasm/Cargo.lock`. No C compiler or Perl is needed.
 
@@ -44,4 +44,4 @@ The configuration in [`.devcontainer/devcontainer.json`](.devcontainer/devcontai
 
 Windows contributors must use WSL to open the repository and run the dev container; native Windows host initialization is unsupported. Install the VS Code Dev Containers extension, then run **Dev Containers: Reopen in Container** from the Command Palette.
 
-For live acceptance, use an isolated test account and a confirmed peer. The example replies to direct `ding` messages, including messages received during initial sync. Verify `dong` on the peer's device. Real-account testing has covered Linux x64. CI on the other targets covers loading the WebAssembly session, npm installation, and scripted Puppet behavior.
+For live acceptance, use an isolated test account and a confirmed peer. The example replies to direct `ding` messages, including messages received during initial sync. Verify `dong` on the peer's device. Real-account testing has covered Linux x64. CI covers loading the WebAssembly session, npm installation, and scripted Puppet behavior.
