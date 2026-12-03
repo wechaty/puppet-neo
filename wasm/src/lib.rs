@@ -1,18 +1,23 @@
-use anyhow::{anyhow, ensure, Context, Result};
-use base64::{engine::general_purpose::STANDARD, Engine};
-use napi::{bindgen_prelude::AsyncTask, Env, Task};
-use napi_derive::napi;
+#![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+//! Neo's WeChat session, compiled to WebAssembly. The protocol runs here; the
+//! JavaScript host supplies TCP connections and the clock (see `host`).
+
+use anyhow::{Context, Result, anyhow, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Serialize;
-use serde_json::{json, Value};
-use std::{
-    sync::{Arc, Mutex},
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use serde_json::{Value, json};
+use std::time::Duration;
 use wechat_protocol::{
-    is_session_rejected, wire, AccountInterrupted, AccountPushConnection, DeviceProfile,
-    LoginAttempt, LoginStatus, NativeClient, NativeOptions, Service, ServiceRejected,
-    TextSendOptions,
+    AccountInterrupted, AsyncPushConnection, DeviceProfile, LoginAttempt, LoginStatus,
+    NativeClient, NativeOptions, Service, ServiceRejected, TextSendOptions, is_session_rejected,
+    transport::ProtocolTransport, wire,
 };
+
+#[cfg(target_arch = "wasm32")]
+mod host;
+mod messages;
+
+use messages::text_messages;
 
 const DEVICE_NAME: &str = "Puppet Neo";
 /// Error text TypeScript receives when WeChat no longer accepts this session.
@@ -32,27 +37,12 @@ impl std::error::Error for SessionEnded {}
 
 #[derive(Default)]
 struct Session {
+    transport: Option<ProtocolTransport>,
     attempt: Option<LoginAttempt>,
     /// Owns the accepted credentials after login; account requests share it.
     account: Option<NativeClient>,
-    incoming: Option<AccountPushConnection>,
+    incoming: Option<AsyncPushConnection>,
     received_cursor: Vec<u8>,
-}
-
-#[derive(Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct TextMessage {
-    id: String,
-    /// Who wrote the message; in a group, the member who posted it.
-    talker: String,
-    /// The account that received a direct message.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    listener: Option<String>,
-    /// The group the message was posted in.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    room: Option<String>,
-    text: String,
-    timestamp: u32,
 }
 
 #[derive(Default, Serialize)]
@@ -74,93 +64,9 @@ enum Operation {
     Close,
 }
 
-#[napi]
-#[derive(Default)]
-pub struct NeoSession {
-    session: Arc<Mutex<Session>>,
-}
-
-#[napi]
-impl NeoSession {
-    #[napi(constructor)]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    #[napi]
-    pub fn start_login(&self) -> AsyncTask<NeoTask> {
-        self.task(Operation::StartLogin)
-    }
-
-    #[napi]
-    pub fn poll_login(&self) -> AsyncTask<NeoTask> {
-        self.task(Operation::PollLogin)
-    }
-
-    #[napi]
-    pub fn heartbeat(&self) -> AsyncTask<NeoTask> {
-        self.task(Operation::Heartbeat)
-    }
-
-    #[napi]
-    pub fn sync(&self, scene: u32) -> AsyncTask<NeoTask> {
-        self.task(Operation::Sync { scene })
-    }
-
-    #[napi]
-    pub fn poll_incoming(&self) -> AsyncTask<NeoTask> {
-        self.task(Operation::PollIncoming)
-    }
-
-    #[napi]
-    pub fn send_text(&self, destination: String, text: String) -> AsyncTask<NeoTask> {
-        self.task(Operation::SendText { destination, text })
-    }
-
-    #[napi]
-    pub fn lookup_self(&self) -> AsyncTask<NeoTask> {
-        self.task(Operation::LookupSelf)
-    }
-
-    #[napi]
-    pub fn logout(&self) -> AsyncTask<NeoTask> {
-        self.task(Operation::Logout)
-    }
-
-    #[napi]
-    pub fn close(&self) -> AsyncTask<NeoTask> {
-        self.task(Operation::Close)
-    }
-}
-
-impl NeoSession {
-    fn task(&self, operation: Operation) -> AsyncTask<NeoTask> {
-        AsyncTask::new(NeoTask {
-            session: self.session.clone(),
-            operation: Some(operation),
-        })
-    }
-}
-
-pub struct NeoTask {
-    session: Arc<Mutex<Session>>,
-    operation: Option<Operation>,
-}
-
-impl Task for NeoTask {
-    type Output = Value;
-    type JsValue = String;
-
-    fn compute(&mut self) -> napi::Result<Self::Output> {
-        let mut session = self
-            .session
-            .lock()
-            .map_err(|_| napi::Error::from_reason("Neo session unavailable"))?;
-        let operation = self
-            .operation
-            .take()
-            .ok_or_else(|| napi::Error::from_reason("Operation already completed"))?;
-        let stage = match &operation {
+impl Operation {
+    fn stage(&self) -> &'static str {
+        match self {
             Operation::StartLogin => "start QR login",
             Operation::PollLogin => "check or complete QR login",
             Operation::Heartbeat => "check session heartbeat",
@@ -170,13 +76,7 @@ impl Task for NeoTask {
             Operation::LookupSelf => "look up the account profile",
             Operation::Logout => "log out",
             Operation::Close => "close the session",
-        };
-        run(&mut session, operation)
-            .map_err(|error| napi::Error::from_reason(failure_message(stage, &error)))
-    }
-
-    fn resolve(&mut self, _env: Env, output: Self::Output) -> napi::Result<Self::JsValue> {
-        Ok(output.to_string())
+        }
     }
 }
 
@@ -202,7 +102,11 @@ fn options() -> NativeOptions {
     }
 }
 
-fn run(session: &mut Session, operation: Operation) -> Result<Value> {
+fn transport(session: &Session) -> Result<ProtocolTransport> {
+    session.transport.clone().context("No network host")
+}
+
+async fn run(session: &mut Session, operation: Operation) -> Result<Value> {
     match operation {
         Operation::StartLogin => {
             ensure!(
@@ -210,35 +114,42 @@ fn run(session: &mut Session, operation: Operation) -> Result<Value> {
                 "Login already started"
             );
             let device = DeviceProfile::generate("UnifiedPCLinux x86_64".into())?;
-            let attempt = NativeClient::new(options())?.start_qr_login(device, DEVICE_NAME)?;
+            let attempt = NativeClient::with_transport(options(), transport(session)?)?
+                .start_qr_login_async(device, DEVICE_NAME)
+                .await?;
             let output = json!({ "png": STANDARD.encode(&attempt.qr_png) });
             session.attempt = Some(attempt);
             Ok(output)
         }
         Operation::PollLogin => {
+            let transport = transport(session)?;
             let attempt = session
                 .attempt
                 .as_mut()
                 .ok_or_else(|| anyhow!("No login attempt"))?;
-            let client = NativeClient::new(options())?;
-            let status = match client.poll_login(attempt) {
+            let client = NativeClient::with_transport(options(), transport.clone())?;
+            let status = match client.poll_login_async(attempt).await {
                 Ok(status) => status,
                 Err(error) if wechat_protocol::is_retryable_login_poll_error(&error) => {
-                    return Ok(json!({ "status": "retry" }))
+                    return Ok(json!({ "status": "retry" }));
                 }
                 Err(error) => return Err(error),
             };
             if status == LoginStatus::Approved {
                 let mut attempt = session.attempt.take().expect("issued challenge");
-                let state = client.complete_login(&mut attempt)?;
+                let state = client.complete_login_async(&mut attempt).await?;
                 let result = json!({ "status": "completed", "username": state.own_username });
-                session.account = Some(NativeClient::from_account(state, options())?);
+                session.account = Some(NativeClient::from_account_with_transport(
+                    state,
+                    options(),
+                    transport,
+                )?);
                 return Ok(result);
             }
             Ok(json!({ "status": status }))
         }
         Operation::Heartbeat => {
-            let beat = read_session(session, heartbeat)?;
+            let beat = read_session(session, async |session| heartbeat(session).await).await?;
             Ok(
                 json!({ "sync": beat.selector & 7 != 0, "intervalMs": beat.next_interval.clamp(30, 180) * 1000 }),
             )
@@ -248,7 +159,7 @@ fn run(session: &mut Session, operation: Operation) -> Result<Value> {
                 .incoming
                 .as_mut()
                 .context("No incoming connection")?;
-            match connection.poll(Duration::from_secs(1)) {
+            match connection.poll(Duration::from_secs(1)).await {
                 Ok(notification) => Ok(json!(
                     notification.is_some_and(|hint| hint.command == 24 && hint.selector & 7 != 0)
                 )),
@@ -257,22 +168,23 @@ fn run(session: &mut Session, operation: Operation) -> Result<Value> {
                     // The notification socket closed. Reconnect and let one
                     // heartbeat decide whether WeChat still accepts the session.
                     session.incoming = None;
-                    let beat = read_session(session, heartbeat)?;
+                    let beat =
+                        read_session(session, async |session| heartbeat(session).await).await?;
                     Ok(json!(beat.selector & 7 != 0))
                 }
             }
         }
-        Operation::Sync { scene } => read_session(session, |session| sync(session, scene)),
+        Operation::Sync { scene } => {
+            read_session(session, async |session| sync(session, scene).await).await
+        }
         Operation::SendText { destination, text } => {
+            let transport = transport(session)?;
             let account = session
                 .account
                 .as_ref()
                 .ok_or_else(|| anyhow!("No active session"))?;
-            let created_at =
-                u32::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
-            let mut random = [0; 4];
-            openssl::rand::rand_bytes(&mut random)?;
-            let client_id = u32::from_le_bytes(random).max(1);
+            let created_at = transport.clock.unix_time_secs()?;
+            let client_id = u32::from_le_bytes(wechat_protocol::crypto::random::<4>()?).max(1);
             // Validate locally before the operation is allowed to reach transport.
             wire::text_send_request(&destination, &text, created_at, client_id)?;
             let send = TextSendOptions {
@@ -280,42 +192,45 @@ fn run(session: &mut Session, operation: Operation) -> Result<Value> {
                 client_message_id: client_id,
                 source: None,
             };
-            Ok(submit_once(|| {
-                account.request_blocking(|request| request.send_text(&destination, &text, &send))
-            }))
+            Ok(submit_once(
+                account.send_text(&destination, &text, send).await,
+            ))
         }
-        Operation::LookupSelf => lookup_self(session),
+        Operation::LookupSelf => lookup_self(session).await,
         Operation::Logout => {
             session.incoming = None;
             let account = session.account.take().context("No active session")?;
             // Reserving the logout stops new account requests before submission.
-            let reply = account.prepare_logout()?.submit_blocking()?;
+            let reply = account.prepare_logout()?.submit().await?;
             Ok(json!({ "accepted": reply.accepted }))
         }
         Operation::Close => {
             if let Some(account) = session.account.take() {
                 account.stop()?;
             }
-            *session = Session::default();
+            *session = Session {
+                transport: session.transport.take(),
+                ..Default::default()
+            };
             Ok(Value::Null)
         }
     }
 }
 
-fn connection(session: &mut Session) -> Result<&mut AccountPushConnection> {
+async fn connection(session: &mut Session) -> Result<&mut AsyncPushConnection> {
     if session.incoming.is_none() {
         let account = session.account.as_ref().context("No active session")?;
-        session.incoming = Some(account.open_push_connection_blocking()?);
+        session.incoming = Some(account.open_push_connection().await?);
     }
     session.incoming.as_mut().context("No incoming connection")
 }
 
-fn heartbeat(session: &mut Session) -> Result<wire::Heartbeat> {
+async fn heartbeat(session: &mut Session) -> Result<wire::Heartbeat> {
     let cursor = session.received_cursor.clone();
-    connection(session)?.heartbeat(&cursor)
+    connection(session).await?.heartbeat(&cursor).await
 }
 
-fn sync(session: &mut Session, scene: u32) -> Result<Value> {
+async fn sync(session: &mut Session, scene: u32) -> Result<Value> {
     let own = session
         .account
         .as_ref()
@@ -323,31 +238,29 @@ fn sync(session: &mut Session, scene: u32) -> Result<Value> {
         .account_identity()?
         .own_username;
     let cursor = session.received_cursor.clone();
-    let batch = connection(session)?.sync(&cursor, scene)?;
+    let batch = connection(session).await?.sync(&cursor, scene).await?;
     let messages = text_messages(batch.commands, &own);
     session.received_cursor = batch.cursor;
     Ok(json!({ "messages": messages, "continuation": batch.continuation }))
 }
 
 /// Read-only session work. Sends never use this.
-fn read_session<T>(
+async fn read_session<T>(
     session: &mut Session,
-    operation: impl FnMut(&mut Session) -> Result<T>,
+    operation: impl AsyncFnMut(&mut Session) -> Result<T>,
 ) -> Result<T> {
     recover(
         session,
         operation,
-        |session| {
-            session
-                .account
-                .as_ref()
-                .context("No active session")?
-                .renew_session_blocking(DEVICE_NAME)
+        async |session| {
+            let account = session.account.clone().context("No active session")?;
+            account.renew_session(DEVICE_NAME).await
         },
         // A new socket is needed after a failure and after a renewal, because a
         // socket cannot adopt newer credentials.
         |session| session.incoming = None,
     )
+    .await
 }
 
 /// Repeat read-only work after recovering from one socket failure and one
@@ -356,16 +269,16 @@ fn read_session<T>(
 /// phone can close the socket before any service code arrives. A rejection
 /// renews the credentials once, and a rejected renewal or a second rejection
 /// ends the session. Other service codes and a stopped account are returned.
-fn recover<S, T>(
+async fn recover<S, T>(
     session: &mut S,
-    mut operation: impl FnMut(&mut S) -> Result<T>,
-    mut renew: impl FnMut(&mut S) -> Result<()>,
+    mut operation: impl AsyncFnMut(&mut S) -> Result<T>,
+    mut renew: impl AsyncFnMut(&mut S) -> Result<()>,
     reconnect: impl Fn(&mut S),
 ) -> Result<T> {
     let mut reconnected = false;
     let mut renewed = false;
     loop {
-        let error = match operation(session) {
+        let error = match operation(session).await {
             Ok(value) => return Ok(value),
             Err(error) => error,
         };
@@ -374,7 +287,7 @@ fn recover<S, T>(
                 return Err(error.context(SessionEnded));
             }
             renewed = true;
-            if let Err(renewal) = renew(session) {
+            if let Err(renewal) = renew(session).await {
                 return Err(if renewal_rejected(&renewal) {
                     renewal.context(SessionEnded)
                 } else {
@@ -410,11 +323,10 @@ fn renewal_rejected(error: &anyhow::Error) -> bool {
             .is_some_and(|rejected| rejected.service == Service::AutomaticAuthentication)
 }
 
-fn lookup_self(session: &mut Session) -> Result<Value> {
+async fn lookup_self(session: &mut Session) -> Result<Value> {
     let account = session.account.as_ref().context("No active session")?;
     let own = account.account_identity()?.own_username;
-    let lookup =
-        account.request_blocking(|request| request.lookup_contacts(std::slice::from_ref(&own)))?;
+    let lookup = account.lookup_contacts(std::slice::from_ref(&own)).await?;
     let present = |value: Option<String>| value.filter(|text| !text.is_empty());
     let profile = lookup
         .contacts
@@ -429,8 +341,9 @@ fn lookup_self(session: &mut Session) -> Result<Value> {
     Ok(json!(profile))
 }
 
-fn submit_once(send: impl FnOnce() -> Result<wire::TextSendResult>) -> Value {
-    match send() {
+/// The outcome of one send. A lost answer is uncertain, never retried.
+fn submit_once(sent: Result<wire::TextSendResult>) -> Value {
+    match sent {
         Ok(result)
             if result.accepted
                 && result.returned_destination_matches
@@ -451,70 +364,99 @@ fn submit_once(send: impl FnOnce() -> Result<wire::TextSendResult>) -> Value {
     }
 }
 
-fn text_messages(commands: Vec<wire::SyncCommand>, username: &str) -> Vec<TextMessage> {
-    commands
-        .into_iter()
-        .filter(|command| command.id == 5)
-        .filter_map(|command| wire::decode_add_message(&command.payload, username).ok())
-        .filter_map(incoming_text)
-        .collect()
-}
+#[cfg(target_arch = "wasm32")]
+mod exports {
+    use super::{Operation, Session, failure_message, host, run};
+    use futures::lock::Mutex;
+    use js_sys::Promise;
+    use std::rc::Rc;
+    use wasm_bindgen::prelude::*;
+    use wasm_bindgen_futures::future_to_promise;
 
-/// Incoming text with a server message ID. A group message names its member
-/// sender in the content; one without a valid sender is skipped, never credited
-/// to the group.
-fn incoming_text(message: wire::AddMessage) -> Option<TextMessage> {
-    if message.message_type != 1 || message.outgoing {
-        return None;
+    /// One WeChat session. Operations run one at a time, in call order, and
+    /// resolve to JSON text.
+    #[wasm_bindgen]
+    pub struct NeoSession {
+        session: Rc<Mutex<Session>>,
     }
-    let (id, text) = (message.server_message_id?, message.content_text?);
-    let timestamp = message.created_at;
-    if message.from.ends_with("@chatroom") {
-        let (sender, body) = group_sender(&text)?;
-        Some(TextMessage {
-            id,
-            talker: sender.into(),
-            listener: None,
-            room: Some(message.from),
-            text: body.into(),
-            timestamp,
-        })
-    } else {
-        Some(TextMessage {
-            id,
-            talker: message.from,
-            listener: Some(message.to),
-            room: None,
-            text,
-            timestamp,
-        })
-    }
-}
 
-/// Split group content into its sender and text. As in agent-wechat's daemon,
-/// the sender is a plain identity of at most 512 bytes before the first `:\n`,
-/// and never a group.
-fn group_sender(text: &str) -> Option<(&str, &str)> {
-    let (sender, body) = text.split_once(":\n")?;
-    let valid = !sender.is_empty()
-        && sender.len() <= 512
-        && !sender.chars().any(char::is_control)
-        && !sender.ends_with("@chatroom");
-    valid.then_some((sender, body))
+    #[wasm_bindgen]
+    impl NeoSession {
+        #[wasm_bindgen(constructor)]
+        pub fn new(host: host::NeoHost) -> Self {
+            Self {
+                session: Rc::new(Mutex::new(Session {
+                    transport: Some(host::transport(host)),
+                    ..Default::default()
+                })),
+            }
+        }
+
+        #[wasm_bindgen(js_name = startLogin)]
+        pub fn start_login(&self) -> Promise {
+            self.task(Operation::StartLogin)
+        }
+
+        #[wasm_bindgen(js_name = pollLogin)]
+        pub fn poll_login(&self) -> Promise {
+            self.task(Operation::PollLogin)
+        }
+
+        pub fn heartbeat(&self) -> Promise {
+            self.task(Operation::Heartbeat)
+        }
+
+        pub fn sync(&self, scene: u32) -> Promise {
+            self.task(Operation::Sync { scene })
+        }
+
+        #[wasm_bindgen(js_name = pollIncoming)]
+        pub fn poll_incoming(&self) -> Promise {
+            self.task(Operation::PollIncoming)
+        }
+
+        #[wasm_bindgen(js_name = sendText)]
+        pub fn send_text(&self, destination: String, text: String) -> Promise {
+            self.task(Operation::SendText { destination, text })
+        }
+
+        #[wasm_bindgen(js_name = lookupSelf)]
+        pub fn lookup_self(&self) -> Promise {
+            self.task(Operation::LookupSelf)
+        }
+
+        pub fn logout(&self) -> Promise {
+            self.task(Operation::Logout)
+        }
+
+        pub fn close(&self) -> Promise {
+            self.task(Operation::Close)
+        }
+    }
+
+    impl NeoSession {
+        fn task(&self, operation: Operation) -> Promise {
+            let session = self.session.clone();
+            future_to_promise(async move {
+                let stage = operation.stage();
+                let mut session = session.lock().await;
+                match run(&mut session, operation).await {
+                    Ok(output) => Ok(JsValue::from_str(&output.to_string())),
+                    Err(error) => Err(js_sys::Error::new(&failure_message(stage, &error)).into()),
+                }
+            })
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::executor::block_on;
 
     #[test]
-    fn lost_send_response_is_uncertain_after_one_attempt() {
-        let mut attempts = 0;
-        let result = submit_once(|| {
-            attempts += 1;
-            Err(anyhow!("lost acknowledgment"))
-        });
-        assert_eq!(attempts, 1);
+    fn lost_send_response_is_uncertain() {
+        let result = submit_once(Err(anyhow!("lost acknowledgment")));
         assert_eq!(result["status"], "uncertain");
     }
 
@@ -530,18 +472,18 @@ mod tests {
         let mut attempts = attempts.into_iter();
         let mut renewal = Some(renewal);
         let mut steps = vec![];
-        let result = recover(
+        let result = block_on(recover(
             &mut steps,
-            |steps| {
+            async |steps| {
                 steps.push("attempt");
                 attempts.next().expect("an attempt was scripted")
             },
-            |steps| {
+            async |steps| {
                 steps.push("renew");
                 renewal.take().expect("one renewal was scripted")
             },
             |steps| steps.push("reconnect"),
-        );
+        ));
         (result, steps)
     }
 
@@ -652,117 +594,19 @@ mod tests {
         assert!(!renewal_rejected(&anyhow!("connection reset")));
     }
 
-    fn add_message(from: &str, to: &str, text: &str) -> wire::AddMessage {
-        wire::AddMessage {
-            from: from.into(),
-            to: to.into(),
-            peer: if to == "fixture-self" { from } else { to }.into(),
-            sender_id: (!from.ends_with("@chatroom")).then(|| from.into()),
-            outgoing: from == "fixture-self",
-            server_message_id: Some("fixture-message".into()),
-            numbered1: 0,
-            message_type: 1,
-            content: text.as_bytes().to_vec(),
-            content_text: Some(text.into()),
-            numbered6: 0,
-            numbered7: 0,
-            inline_data: vec![],
-            created_at: 1700000000,
-            msgsource: None,
-            opaque11: None,
-            numbered13: None,
-            server_sequence: None,
-            raw: vec![],
-        }
-    }
-
-    #[test]
-    fn direct_and_group_text_name_the_talker() {
-        assert_eq!(
-            incoming_text(add_message("fixture-peer", "fixture-self", "ding")),
-            Some(TextMessage {
-                id: "fixture-message".into(),
-                talker: "fixture-peer".into(),
-                listener: Some("fixture-self".into()),
-                room: None,
-                text: "ding".into(),
-                timestamp: 1700000000,
-            })
-        );
-        assert_eq!(
-            incoming_text(add_message(
-                "fixture-room@chatroom",
-                "fixture-self",
-                "fixture-member:\nding"
-            )),
-            Some(TextMessage {
-                id: "fixture-message".into(),
-                talker: "fixture-member".into(),
-                listener: None,
-                room: Some("fixture-room@chatroom".into()),
-                text: "ding".into(),
-                timestamp: 1700000000,
-            })
-        );
-        let json = serde_json::to_value(
-            incoming_text(add_message(
-                "fixture-room@chatroom",
-                "fixture-self",
-                "fixture-member:\nline one\nline two",
-            ))
-            .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(json["text"], "line one\nline two");
-        assert!(json.get("listener").is_none());
-    }
-
-    #[test]
-    fn group_text_without_a_valid_sender_and_outgoing_text_are_skipped() {
-        let long = format!("{}:\nding", "a".repeat(513));
-        for text in [
-            "ding",
-            ":\nding",
-            "other-room@chatroom:\nding",
-            "bad\tsender:\nding",
-            long.as_str(),
-        ] {
-            assert_eq!(
-                incoming_text(add_message("fixture-room@chatroom", "fixture-self", text)),
-                None,
-                "{text:?}"
-            );
-        }
-        assert_eq!(
-            incoming_text(add_message("fixture-self", "fixture-room@chatroom", "dong")),
-            None
-        );
-        let mut image = add_message("fixture-peer", "fixture-self", "<msg/>");
-        image.message_type = 3;
-        assert_eq!(incoming_text(image), None);
-    }
-
     #[test]
     fn closing_without_a_session_resets_state() {
         let mut session = Session {
             received_cursor: vec![1, 2, 3],
             ..Default::default()
         };
-        assert_eq!(run(&mut session, Operation::Close).unwrap(), Value::Null);
-        assert!(session.received_cursor.is_empty());
-        assert!(run(&mut session, Operation::LookupSelf).is_err());
-        assert!(run(&mut session, Operation::Logout).is_err());
-    }
-
-    #[test]
-    fn unhandled_sync_commands_are_skipped() {
-        let messages = text_messages(
-            vec![wire::SyncCommand {
-                id: 9999,
-                payload: vec![42],
-            }],
-            "fixture-self",
+        assert_eq!(
+            block_on(run(&mut session, Operation::Close)).unwrap(),
+            Value::Null
         );
-        assert!(messages.is_empty());
+        assert!(session.received_cursor.is_empty());
+        assert!(block_on(run(&mut session, Operation::LookupSelf)).is_err());
+        assert!(block_on(run(&mut session, Operation::Logout)).is_err());
+        assert!(block_on(run(&mut session, Operation::StartLogin)).is_err());
     }
 }

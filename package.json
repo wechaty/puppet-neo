@@ -1,6 +1,6 @@
 {
   "name": "wechaty-puppet-neo",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "A standalone WeChat protocol Puppet for Wechaty",
   "type": "module",
   "main": "./dist/index.js",
@@ -13,8 +13,9 @@
   },
   "files": [
     "dist",
-    "native/*/neo.node",
-    "native/*/THIRD-PARTY.txt",
+    "wasm/pkg/neo.js",
+    "wasm/pkg/neo_bg.wasm",
+    "wasm/pkg/THIRD-PARTY.txt",
     "examples/ding-dong-bot.ts",
     "docs/v1-spec.md"
   ],
@@ -29,7 +30,7 @@
   },
   "scripts": {
     "build": "tsc",
-    "build:native": "node scripts/build-native.mjs",
+    "build:wasm": "node scripts/build-wasm.mjs",
     "typecheck": "tsc --project tsconfig.check.json",
     "test": "npm run build && npm run typecheck && node --test test/*.test.ts",
     "ding-dong": "node examples/ding-dong-bot.ts",

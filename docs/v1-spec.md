@@ -4,11 +4,11 @@ Puppet Neo is a local WeChat protocol Puppet for Wechaty. Its long-term goal is 
 
 ## First acceptance gate
 
-Use an isolated Linux x64 test account and a confirmed separate peer. Build the addon and package, then run the repository example.
+Use an isolated test account and a confirmed separate peer. Build the WebAssembly session and package, then run the repository example.
 
 ```sh
 npm ci
-npm run build:native
+npm run build:wasm
 npm run build
 node examples/ding-dong-bot.ts
 ```
@@ -28,16 +28,17 @@ The example listens for Puppet events, retrieves messages with `messagePayload()
 ```text
 ding-dong-bot.ts
   -> PuppetNeo (TypeScript, Puppet events and payload lookup)
-  -> NeoSession (.node, Rust account credentials and protocol operations)
-  -> wechat-protocol = 2.2.0 (published Cargo source)
+  -> NeoSession (WebAssembly, Rust account credentials and protocol operations)
+  -> wechat-protocol = 3.8.0 (published Cargo source, pure-Rust crypto)
+  -> NeoHost (Node.js TCP connections and clocks)
   -> WeChat servers
 ```
 
-Neo builds the addon from pinned crate sources. Cargo.lock and package-lock.json pin build inputs. Native CI builds and tests Linux x64 and ARM64 with glibc, macOS ARM64 on `macos-latest`, and Windows x64 on `windows-latest`. The combined npm tarball contains all four native builds and selects one using Node's platform and architecture. The CI-built Linux addons require glibc 2.38 or newer.
+Neo builds the WebAssembly session from pinned crate sources with the protocol's pure-Rust crypto backend, so no OpenSSL or C toolchain is involved. Cargo.lock and package-lock.json pin build inputs, and the `wasm-bindgen` tool must match the crate version in Cargo.lock. CI builds the session on Linux, installs the tarball in a fresh project and runs the package tests there; the WebAssembly file and the Node APIs Neo uses behave the same on every platform. The npm tarball contains one WebAssembly file for every platform.
 
-Blocking native calls run off the Node event loop, and a Rust lock serializes session access. TypeScript schedules login polling, sync and heartbeat, then maps incoming text to Puppet payloads and events. After authentication, Neo opens the account's incoming connection, drains initial sync, and requests NewSync when that connection or a heartbeat signals message work.
+Session calls are asynchronous and run on the Node event loop. The WebAssembly session asks Node for TCP connections, reads, writes and the time, and an async lock serializes session access. TypeScript schedules login polling, sync and heartbeat, then maps incoming text to Puppet payloads and events. After authentication, Neo opens the account's incoming connection, drains initial sync, and requests NewSync when that connection or a heartbeat signals message work.
 
-For protocol contributors, follow `messageSendText()` in [the Puppet](../src/puppet-neo.ts) into the [native session](../native/src/lib.rs), then see `AccountRequest::send_text` and `wire::text_send_request` in the [published Rust source](https://docs.rs/crate/wechat-protocol/2.2.0/source/src/). After login, the session moves the accepted credentials into one `NativeClient` account owner; the push connection and sends share it. Incoming text follows the reverse direction through NewSync and AddMsg decoding.
+For protocol contributors, follow `messageSendText()` in [the Puppet](../src/puppet-neo.ts) into the [WebAssembly session](../wasm/src/lib.rs), then see `NativeClient::send_text` and `wire::text_send_request` in the [published Rust source](https://docs.rs/crate/wechat-protocol/3.8.0/source/src/). After login, the session moves the accepted credentials into one `NativeClient` account owner; the push connection and sends share it. Incoming text follows the reverse direction through NewSync and AddMsg decoding.
 
 ## State and errors
 
@@ -68,7 +69,7 @@ Each session emits `logout` once:
 | WeChat rejects the session (`-13`) and also rejects one automatic renewal, for example after the device is signed out from the phone | `WeChat ended the session` |
 | Any other failure after login stops the session loop. An `error` event comes first | `Neo session failed` |
 
-Signing out from the phone can close the socket before WeChat returns any code. So if the notification socket closes, or a sync or heartbeat fails without a service code, Neo reconnects once and repeats the read, and WeChat's answer decides whether the session is still valid. Neo uses the crate's typed errors for these decisions, never the error text. Sends are never repeated after a renewal. After a logout the puppet stays started; stop and start it to log in with a new QR. The base Puppet clears `currentUserId` one event-loop turn after emitting `logout`, so listeners can still read it.
+Signing out from the phone can close the socket before WeChat returns any code. So if the notification socket closes, or a sync or heartbeat fails without a service code, Neo reconnects once and repeats the read, and WeChat's answer decides whether the session is still valid. Neo uses the crate's typed errors for these decisions, never the error text. Sends are never repeated after a renewal. After a logout the puppet stays started; stop and start it to log in with a new QR. The base Puppet clears `currentUserId` on the next timer tick after emitting `logout`, so listeners can still read it. WebAssembly cannot accept incoming connections, so a login that WeChat routes through its local-network check fails instead of completing; scan the QR again.
 
 ## Validation and release gates
 
@@ -78,8 +79,8 @@ Signing out from the phone can close the socket before WeChat returns any code. 
 | Puppet API | Scripted session drives QR login, text payload lookup, reply, clean stop and a fresh login |
 | Login and logout | Login after the profile, `ready` after the initial sync, nickname and fallback names, and one logout for stop, `logout()`, a session ended by WeChat during heartbeat or sync, and an unexpected failure |
 | Example | The actual TypeScript example runs against a scripted session and replies through PuppetNeo, directly and in a group |
-| Native boundary | Load the addon without a storage key and reject unauthenticated operations |
-| Package | Install a tarball in a fresh project and run the Puppet, native and example tests |
+| WebAssembly boundary | Load the WebAssembly session and reject unauthenticated operations |
+| Package | Install a tarball in a fresh project and run the Puppet, session and example tests |
 | Live acceptance | Fresh QR login showing the nickname, Ding Dong directly and in a group with an isolated test account, `logout` after signing out from the phone, then repeat after restarting |
 
-Start with an npm development release on `next` after acceptance. Follow Wechaty's odd-minor development and even-minor stable convention. Use the combined tarball after its four native package checks pass and report live acceptance separately. Review the repository, installed example and release workflow with the Wechaty maintainers before expanding scope or promoting a stable release. Automatic publication follows that review.
+Start with an npm development release on `next` after acceptance. Follow Wechaty's odd-minor development and even-minor stable convention. Use the tarball after its package checks pass and report live acceptance separately. Review the repository, installed example and release workflow with the Wechaty maintainers before expanding scope or promoting a stable release. Automatic publication follows that review.

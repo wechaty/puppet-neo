@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { types, type payloads } from 'wechaty-puppet'
 import qrTerminal from 'qrcode-terminal'
 import PuppetNeo from 'wechaty-puppet-neo'
-import type { IncomingText, SelfProfile, Session } from '../src/native.js'
+import type { IncomingText, SelfProfile, Session } from '../src/session.js'
 
 const username = 'fixture-self'
 const sender = 'fixture-peer'
@@ -12,7 +12,7 @@ const room = 'fixture-room@chatroom'
 const member = 'fixture-member'
 const direct: IncomingText = { id: 'fixture-message', talker: sender, listener: username, text: 'ding', timestamp: 1700000000 }
 const inRoom: IncomingText = { id: 'fixture-room-message', talker: member, room, text: 'ding', timestamp: 1700000001 }
-// The native addon's error for a session WeChat no longer accepts (SESSION_ENDED).
+// The WebAssembly session's error for a session WeChat no longer accepts (SESSION_ENDED).
 const SESSION_ENDED = 'Neo session ended by WeChat'
 const profile: SelfProfile = { nickname: 'Fixture Name', alias: 'fixture-alias', avatar: null }
 

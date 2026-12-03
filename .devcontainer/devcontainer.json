@@ -23,7 +23,8 @@
     "ghcr.io/devcontainers/features/rust:1":            {
       "version": "1.93.1",
       "profile": "minimal",
-      "components": "rustfmt,clippy"
+      "components": "rustfmt,clippy",
+      "targets": "wasm32-unknown-unknown"
     },
     "ghcr.io/devcontainers/features/java:1":            { "version": "17" },
 
