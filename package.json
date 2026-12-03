@@ -1,6 +1,6 @@
 {
   "name": "wechaty-puppet-neo",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "A standalone WeChat protocol Puppet for Wechaty",
   "type": "module",
   "main": "./dist/index.js",
@@ -36,7 +36,7 @@
     "test:package": "node scripts/test-package.mjs"
   },
   "peerDependencies": {
-    "wechaty-puppet": "^2.0.0-alpha.19"
+    "wechaty-puppet": "^2.0.0-alpha.21"
   },
   "dependencies": {
     "jsqr": "1.4.0",

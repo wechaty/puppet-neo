@@ -114,8 +114,8 @@ jobs:
         with:
           node-version: 26
           registry-url: https://registry.npmjs.org
-      # Trusted publishing (OIDC) needs npm 11.5.1 or newer. Use the newest npm 11, the line Node.js 26 LTS ships.
-      - run: npm install --global npm@11.21.2
+      # Publish with the latest npm; trusted publishing (OIDC) needs npm 11.5.1 or newer.
+      - run: npm install --global npm@12.2.3
       - uses: actions/download-artifact@v4
         with:
           name: puppet-neo-npm
@@ -142,10 +142,9 @@ jobs:
           if [ $((minor % 2)) -eq 1 ] || [[ "$version" == *-* ]]; then dist_tag=next; else dist_tag=latest; fi
           echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
           echo "dist-tag=$dist_tag" >> "$GITHUB_OUTPUT"
-      # Uses npm trusted publishing (OIDC) when it is configured for this workflow; otherwise the NPM_TOKEN environment secret.
+      # npm trusted publishing (OIDC): npmjs.com trusts this workflow (ci.yml) in the npm environment, so no token is needed.
       - name: Publish
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           TARBALL: ${{ steps.release.outputs.tarball }}
           DIST_TAG: ${{ steps.release.outputs.dist-tag }}
         run: npm publish "$TARBALL" --access public --provenance --tag "$DIST_TAG"
